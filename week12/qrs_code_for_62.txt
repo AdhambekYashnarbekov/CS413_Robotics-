@@ -1,0 +1,189 @@
+TRIK STUDIO PROGRAM FOR NUMBER 62  (digit 6 in cell 1, digit 2 in cell 2)
+=========================================================================
+Only the blocks listed here change. All other blocks (motors, delay 5 ms, the diagram arrows, the
+conditions of the two WHILE blocks) stay as they are, with ONE exception: the outer WHILE condition
+changes from  i < 10  (number 54)  to  i < 13  (number 62, it has 13 targets).
+
+Note about indexes: keep the same convention as your number-54 program. The program starts with i = 0 and
+the first number of each list is the first target. So the lists below start with the first target (0, 0.5)
+and NOT with the start point (0, 0).
+
+
+-------------------------------------------------------------------------
+BLOCK 1.  "function1" (the first function block, after the encoder/clear blocks)  -- filter settings
+-------------------------------------------------------------------------
+prev_course_odom = 0.0
+P02 = 0.0
+P12 = 0.0
+P22 = 0.0003          -- P22_0, start heading variance (before: 0.0001)
+k2  = 0.00005         -- process noise for wheel slip.  T2 runs: 5e-7, 5e-5, 5e-3
+use_const_q = 0       -- 0 = travel-scaled Q, 1 = constant q (T4 run)
+q_const = 0.0004      -- used only when use_const_q = 1
+N2  = 0.00000003      -- gyro noise, 3.0e-8
+sb2 = 0.00000076      -- gyro bias, 7.6e-7
+tau = 0.02            -- time since the filter started (s), used for R
+prev_l = 0.0
+prev_r = 0.0
+prev_tg = 0.0
+gdt = 0.021
+pause_node = -1       -- -1 = no pause.  T4 runs: 2  (robot waits at the 3rd marker)
+pause_done = 0
+pause_end = 0
+
+-------------------------------------------------------------------------
+BLOCK 2.  "function2" (the second function block, before the first WHILE)  -- variables and route
+-------------------------------------------------------------------------
+x = 0.0;
+y = 0.0;
+path = 0.0;
+course = 0.0;
+i = 0;
+courseAngle = 1.0;
+
+threshold = 0.03;     -- arrival distance, 3 cm
+distance = 100.0;
+r = 0.042;            -- wheel radius used by the program (before: 0.028)
+B = 0.194;            -- wheel distance used by the program (before: 0.154)
+
+course_odom = 0.0;
+theta_l = 0;
+theta_r = 0;
+
+-- 13 targets for the number 62:  6 = D, C, B, A, D, E, F      then      2 = E, F, C, D, A, B
+X_ref = {0.0, 0.5, 0.5, 0.0, 0.0, 0.0, 0.5, 0.7, 1.2, 1.2, 0.7, 0.7, 1.2};
+Y_ref = {0.5, 0.5, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.0, 0.0};
+
+prev_time = time();
+course_gyro = 0.0;
+gyro = 0;
+gz = 0;
+gap = 0;
+tg = 0;
+b0 = 0.0;
+gz_sum = 0.0;
+n_cal = 0;
+t_cal = time();
+
+-------------------------------------------------------------------------
+BLOCK 2b.  NEW gyro calibration (new blocks right after BLOCK 2, before the first WHILE)
+-------------------------------------------------------------------------
+Add a WHILE block with the condition:   time() - t_cal < 2000
+Inside it, one function block:
+    gz_sum = gz_sum + gyroscope[2];
+    n_cal = n_cal + 1;
+After that WHILE (one more function block):
+    b0 = gz_sum / n_cal;
+    prev_time = time();
+(The robot must stand still for these 2 seconds.)
+
+-------------------------------------------------------------------------
+BLOCK 3.  "Gyro angle"  (function next to the 2nd WHILE loop)
+-------------------------------------------------------------------------
+gz = gyroscope[2];                       -- raw yaw rate, mdeg/s
+tg = gyroscope[3];                       -- gyro timestamp
+t = time();
+gyro = (gz - b0) * 0.996512207274539;    -- remove the bias and apply the gyro scale
+
+if prev_tg == 0 then
+  gdt = 0.021
+else
+  gdt = (tg - prev_tg) * 0.000256        -- timestamp unit is 256 microseconds
+end
+course_gyro = course_gyro + gyro / 1000 * gdt * pi / 180;
+gap = t - prev_time;                     -- loop time in ms, used for tau in the Kalman block
+prev_tg = tg;
+prev_time = t;
+
+-------------------------------------------------------------------------
+BLOCK 4.  "Odometry"  (second function after the 2nd WHILE loop)
+-------------------------------------------------------------------------
+theta_l = encoder4;
+theta_r = encoder3;
+prev_path = path;
+prev_course_odom = course_odom
+path = (theta_r + theta_l) * r / 2 * pi / 180;
+course_odom = (theta_r - theta_l) * r / B * pi / 180;
+dl = (theta_l - prev_l) * pi / 180 * r;      -- wheel travel in this step (m)
+dr = (theta_r - prev_r) * pi / 180 * r;
+prev_l = theta_l;
+prev_r = theta_r;
+
+-------------------------------------------------------------------------
+BLOCK 5.  "Kalman filter"  (third function after the 2nd WHILE loop)
+-------------------------------------------------------------------------
+ds = path - prev_path
+tau = tau + gap / 1000
+if use_const_q == 1 then
+  sig_th = q_const
+  sig_sth = 0
+else
+  sig_th = k2 * (math.abs(dr) + math.abs(dl)) / (B * B)
+  sig_sth = k2 * (math.abs(dr) - math.abs(dl)) / (2 * B)
+end
+x = x + ds * cos(course)
+y = y + ds * sin(course)
+P02 = P02 - ds * sin(course) * P22 + cos(course) * sig_sth
+P12 = P12 + ds * cos(course) * P22 + sin(course) * sig_sth
+P22 = P22 + sig_th
+course = course + (course_odom - prev_course_odom)
+R = N2 * tau + sb2 * tau * tau
+innov = course_gyro - course
+innov = innov - 2 * pi * floor((innov + pi) / (2 * pi))
+S = P22 + R
+K22 = P22 / S
+x = x + P02 / S * innov
+y = y + P12 / S * innov
+course = course + K22 * innov
+P02 = P02 - P02 / S * P22
+P12 = P12 - P12 / S * P22
+P22 = P22 - K22 * P22
+
+-------------------------------------------------------------------------
+BLOCK 6.  "Ref param calc"  (4th function after the 2nd WHILE loop)  -- unchanged
+-------------------------------------------------------------------------
+distance = sqrt( (X_ref[i] - x) ^ 2 + (Y_ref[i] - y) ^ 2);
+bearing = atan2(Y_ref[i] - y, X_ref[i] - x) ;
+courseAngle = bearing - course ;
+courseAngle = courseAngle - 2 * pi * floor((courseAngle + pi) / (2 * pi))
+
+-------------------------------------------------------------------------
+BLOCK 7.  "Control calc"  (5th function after the 2nd WHILE loop)
+-------------------------------------------------------------------------
+control_l = (30 * distance + 20) * cos(courseAngle) - 50 * courseAngle;
+control_r = (30 * distance + 20) * cos(courseAngle) + 50 * courseAngle;
+
+if t < pause_end then        -- T4 only: the robot stands still during the pause
+  control_l = 0;
+  control_r = 0;
+end
+
+str = theta_l .. "," .. theta_r .. "," .. gyro .. "," .. t .. "," .. x .. "," .. y .. "," .. course .. "," .. P22 .. "," .. innov .. "," .. S .. "," .. K22 .. "," .. gz .. "," .. b0 .. "," .. tg .. "," .. i .. "\n";
+
+-- Put this line ONCE, before the first loop, in the block that deletes/creates the file, so the file has a header:
+--   theta_l,theta_r,gyro,t,x,y,course,P22,innov,S,K22,gz,b0,tg,i
+
+-------------------------------------------------------------------------
+BLOCK 8.  function UNDER the 2nd WHILE loop (runs when a target is reached)
+-------------------------------------------------------------------------
+i = i + 1;
+distance = 100;
+courseAngle = 1;
+if i == pause_node + 1 and pause_done == 0 then   -- T4 only
+  pause_end = time() + 5000;
+  pause_done = 1;
+end
+
+-------------------------------------------------------------------------
+THE UNCONNECTED FUNCTION in the bottom-left corner
+-------------------------------------------------------------------------
+Not used by the program, so you can delete it. (The X_ref / Y_ref lists in it were only a test path.)
+
+-------------------------------------------------------------------------
+RUNS FOR NUMBER 62
+-------------------------------------------------------------------------
+baseline : k2 = 5e-5, use_const_q = 0, pause_node = -1                 (2 runs)
+T2       : k2 = 5e-7 / 5e-5 / 5e-3, use_const_q = 0, pause_node = -1   (3 runs)
+           the wrong motion model comes from the robot: the real right wheel is about 4-5 % bigger
+           than r in the program, so the encoders report a false turn. The program does not change.
+T4       : pause_node = 2. Constant q:  use_const_q = 1  (q_const = 4e-4).  Small Q:  k2 = 5e-7.
+           During the 5 s pause turn the robot by hand by about 20-25 degrees (clockwise).
